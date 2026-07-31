@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import os
+import platform
 from PIL import Image, ImageDraw, ImageFont
 
 class StatsVisualizer:
@@ -72,12 +73,36 @@ class StatsVisualizer:
         }
 
     def _find_chinese_font(self):
-        font_paths = [
-            "C:/Windows/Fonts/simhei.ttf",
-            "C:/Windows/Fonts/simsun.ttc",
-            "C:/Windows/Fonts/simkai.ttf",
-            "C:/Windows/Fonts/msyh.ttc",
-        ]
+        # 项目自带黑体，跨平台都能用，优先使用
+        bundled_font = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), '..', '..', 'simhei.ttf')
+        )
+        font_paths = [bundled_font]
+
+        system = platform.system()
+        if system == 'Windows':
+            font_paths += [
+                "C:/Windows/Fonts/simhei.ttf",
+                "C:/Windows/Fonts/simsun.ttc",
+                "C:/Windows/Fonts/simkai.ttf",
+                "C:/Windows/Fonts/msyh.ttc",
+            ]
+        elif system == 'Darwin':
+            font_paths += [
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/Supplemental/Songti.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/Library/Fonts/Arial Unicode.ttf",
+            ]
+        else:
+            font_paths += [
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            ]
+
         for path in font_paths:
             if os.path.exists(path):
                 return path
