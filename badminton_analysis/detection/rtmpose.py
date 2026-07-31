@@ -17,7 +17,7 @@ class RTMPoseProcessor:
             ort.set_default_logger_severity(3)
         except Exception:
             pass
-        # 设备自动检测：优先使用 CUDA（若可用）
+        # 设备自动检测：优先使用 CUDA，其次 Apple Silicon 上的 MPS（若可用）
         if device in (None, 'auto'):
             selected = 'cpu'
             try:
@@ -25,6 +25,8 @@ class RTMPoseProcessor:
                 # noinspection PyUnresolvedReferences
                 if torch.cuda.is_available():
                     selected = 'cuda'
+                elif torch.backends.mps.is_available():
+                    selected = 'mps'
             except Exception:
                 selected = 'cpu'
             self.device = selected
