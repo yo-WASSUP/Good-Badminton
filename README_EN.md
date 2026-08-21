@@ -309,5 +309,5 @@ Project code and `weights/yolo11s-ball.pt` are licensed under Apache License 2.0
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=yo-WASSUP/Good-Badminton&type=Date)](https://www.star-history.com/#yo-WASSUP/Good-Badminton&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=yo-WASSUP/Good-Badminton&type=Date)](https://star-history.dera.page/#yo-WASSUP/Good-Badminton&Date)
 
