@@ -5,7 +5,7 @@ import cv2
 import gradio as gr
 import numpy as np
 
-from webui.pipeline import imread_safe, prepare_court, run_analysis
+from webui.pipeline import extract_template_frame, imread_safe, prepare_court, run_analysis
 
 _MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB
 _MAX_IMAGE_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -25,24 +25,38 @@ def _bgr_to_rgb(img):
     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
 
-def detect_court(template_file):
-    if template_file is None:
-        raise gr.Error("Please upload a court template image first.")
-    _validate_file_size(template_file, _MAX_IMAGE_BYTES, "Template image")
+def reset_court(language):
+    return None, None, [], None, _UI_TEXT[language]["corner_none"]
 
-    result = prepare_court(template_file)
-    preview_rgb = _bgr_to_rgb(result["preview_bgr"])
+
+def detect_court(video_file, template_file, language):
+    t = _UI_TEXT[language]
+    if template_file is not None:
+        _validate_file_size(template_file, _MAX_IMAGE_BYTES, "Template image")
+        image = imread_safe(template_file)
+        if image is None:
+            raise gr.Error(t["image_error"])
+    elif video_file is not None:
+        _validate_file_size(video_file, _MAX_VIDEO_BYTES, "Video")
+        image = extract_template_frame(video_file)
+        if image is None:
+            raise gr.Error(t["frame_error"])
+    else:
+        raise gr.Error(t["missing_input"])
+
+    result = prepare_court(image)
     corners = result["corners"]
-    if corners is None:
-        gr.Warning("Auto-detection failed. Click 4 court corners on the image "
-                   "(top-left, top-right, bottom-right, bottom-left) to annotate manually.")
-        template_img = imread_safe(template_file)
-        preview_rgb = _bgr_to_rgb(template_img)
-    return preview_rgb, corners
+    preview = result["preview_bgr"] if corners else image
+    status = t["auto_ok"].format(len(corners)) if corners else t["auto_fail"]
+    # Keep the clean frame separate from the annotated preview for this session.
+    template = {"video": video_file, "file": template_file, "image": image}
+    return _bgr_to_rgb(preview), template, [], corners, status
 
 
-def on_court_image_select(corners_state, template_file, evt: gr.SelectData):
+def on_court_image_select(corners_state, template, evt: gr.SelectData):
     """Accumulate clicked points and redraw markers on the template."""
+    if template is None:
+        raise gr.Error("Please detect the court before selecting corners.")
     if corners_state is None:
         corners_state = []
 
@@ -52,8 +66,7 @@ def on_court_image_select(corners_state, template_file, evt: gr.SelectData):
     x, y = evt.index
     corners_state.append((x, y))
 
-    template_img = imread_safe(template_file)
-    preview = template_img.copy()
+    preview = template["image"].copy()
     for idx, pt in enumerate(corners_state, 1):
         cv2.circle(preview, pt, 6, (0, 0, 255), -1)
         cv2.putText(preview, str(idx), (pt[0] + 8, pt[1] - 8),
@@ -70,12 +83,12 @@ def on_court_image_select(corners_state, template_file, evt: gr.SelectData):
     return _bgr_to_rgb(preview), corners_state, corners_out, status
 
 
-def apply_manual_corners(template_file, corners_state):
+def apply_manual_corners(template, corners_state):
     """Re-run court resolution with manually clicked corners."""
-    if not corners_state or len(corners_state) != 4:
+    if template is None or not corners_state or len(corners_state) != 4:
         raise gr.Error("Please click exactly 4 corners on the court image first.")
 
-    result = prepare_court(template_file, manual_corners=corners_state)
+    result = prepare_court(template["image"], manual_corners=corners_state)
     preview_rgb = _bgr_to_rgb(result["preview_bgr"])
     corners = result["corners"]
     if corners is None:
@@ -83,7 +96,7 @@ def apply_manual_corners(template_file, corners_state):
     return preview_rgb, corners
 
 
-def run_full_analysis(video_file, template_file, corners,
+def run_full_analysis(video_file, template_file, template, corners,
                       pose_family, pose_mode, language, audio,
                       show_skeletons, show_player_trajectories,
                       show_court_trajectory, show_shuttlecock_trajectory,
@@ -92,8 +105,8 @@ def run_full_analysis(video_file, template_file, corners,
                       progress=gr.Progress(track_tqdm=False)):
     if video_file is None:
         raise gr.Error("Please upload a video file.")
-    if template_file is None:
-        raise gr.Error("Please upload a court template image.")
+    if not template or template["video"] != video_file or template["file"] != template_file:
+        raise gr.Error(_UI_TEXT[language]["detect_first"])
     if not corners or len(corners) != 4:
         raise gr.Error("Please detect or manually annotate court corners first.")
 
@@ -122,6 +135,7 @@ def run_full_analysis(video_file, template_file, corners,
     result = run_analysis(
         video_path=video_file,
         template_path=template_file,
+        template_frame=template["image"] if template_file is None else None,
         corners=corners,
         options=options,
         progress_cb=progress_cb,
@@ -145,7 +159,11 @@ _UI_TEXT = {
         "title": "# Good Badminton — AI 羽毛球分析系统",
         "inputs": "### 输入",
         "video": "比赛视频",
-        "template": "球场模板图像",
+        "template": "球场模板图像（可选，留空时从视频取帧）",
+        "missing_input": "请上传比赛视频或球场模板图。",
+        "image_error": "无法读取模板图，请更换图片。",
+        "frame_error": "无法从视频取帧，请检查视频或上传球场模板图。",
+        "detect_first": "请先为当前视频和模板检测球场。",
         "settings": "### 分析设置",
         "pose_family": "姿态模型",
         "pose_mode": "姿态模式",
@@ -175,7 +193,7 @@ _UI_TEXT = {
         "out_metadata": "元数据",
         "out_detections": "检测数据 (JSONL)",
         "auto_ok": "自动检测到 {} 个角点。",
-        "auto_fail": "自动检测失败 — 请手动点击 4 个角点。",
+        "auto_fail": "自动检测失败，请依次点击左上、右上、右下、左下四个角点。",
         "manual_ok": "已应用手动角点（{} 个点）。",
         "manual_fail": "失败。",
     },
@@ -183,7 +201,11 @@ _UI_TEXT = {
         "title": "# Good Badminton — AI Badminton Analysis",
         "inputs": "### Inputs",
         "video": "Match Video",
-        "template": "Court Template Image",
+        "template": "Court Template Image (optional, defaults to a video frame)",
+        "missing_input": "Upload a match video or a court template image.",
+        "image_error": "Cannot read the template image. Please try another image.",
+        "frame_error": "Cannot extract a frame. Check the video or upload a court template image.",
+        "detect_first": "Detect the court for the current video and template first.",
         "settings": "### Analysis Settings",
         "pose_family": "Pose Model Family",
         "pose_mode": "Pose Mode",
@@ -213,7 +235,7 @@ _UI_TEXT = {
         "out_metadata": "Metadata",
         "out_detections": "Detections (JSONL)",
         "auto_ok": "Auto-detected {} corners.",
-        "auto_fail": "Auto-detection failed — click 4 corners manually.",
+        "auto_fail": "Click the court corners in order: top left, top right, bottom right, bottom left.",
         "manual_ok": "Manual corners applied ({} points).",
         "manual_fail": "Failed.",
     },
@@ -256,16 +278,18 @@ def _switch_language(lang):
     ]
 
 
-def build_ui():
+def build_ui(**block_options):
     t = _UI_TEXT["zh"]
 
     with gr.Blocks(
         title="Good Badminton — AI Badminton Analysis",
+        **block_options,
     ) as demo:
         md_title = gr.Markdown(t["title"])
 
         corners_state = gr.State(value=None)
         click_corners_state = gr.State(value=[])
+        template_state = gr.State(value=None)
 
         with gr.Row():
             with gr.Column(scale=1):
@@ -327,26 +351,28 @@ def build_ui():
         ]
         language.change(fn=_switch_language, inputs=[language], outputs=lang_outputs)
 
+        court_outputs = [court_image, template_state, click_corners_state, corners_state, corner_status]
+        gr.on(
+            triggers=[video_input.upload, video_input.clear, template_input.upload, template_input.clear],
+            fn=reset_court,
+            inputs=[language],
+            outputs=court_outputs,
+        )
         detect_btn.click(
             fn=detect_court,
-            inputs=[template_input],
-            outputs=[court_image, corners_state],
-        ).then(
-            fn=lambda c, lang: _UI_TEXT.get(lang, _UI_TEXT["zh"])["auto_ok"].format(len(c)) if c
-               else _UI_TEXT.get(lang, _UI_TEXT["zh"])["auto_fail"],
-            inputs=[corners_state, language],
-            outputs=[corner_status],
+            inputs=[video_input, template_input, language],
+            outputs=court_outputs,
         )
 
         court_image.select(
             fn=on_court_image_select,
-            inputs=[click_corners_state, template_input],
+            inputs=[click_corners_state, template_state],
             outputs=[court_image, click_corners_state, corners_state, corner_status],
         )
 
         apply_btn.click(
             fn=apply_manual_corners,
-            inputs=[template_input, click_corners_state],
+            inputs=[template_state, click_corners_state],
             outputs=[court_image, corners_state],
         ).then(
             fn=lambda c, lang: _UI_TEXT.get(lang, _UI_TEXT["zh"])["manual_ok"].format(len(c)) if c
@@ -358,7 +384,7 @@ def build_ui():
         run_btn.click(
             fn=run_full_analysis,
             inputs=[
-                video_input, template_input, corners_state,
+                video_input, template_input, template_state, corners_state,
                 pose_family, pose_mode, language, audio,
                 show_skeletons, show_player_trajectories,
                 show_court_trajectory, show_shuttlecock_trajectory,
@@ -372,5 +398,8 @@ def build_ui():
 
 
 if __name__ == "__main__":
-    demo = build_ui()
-    demo.queue(default_concurrency_limit=1).launch(theme=gr.themes.Soft())
+    # Gradio 6 moved theme from Blocks to launch().
+    theme = {"theme": gr.themes.Soft()}
+    legacy = gr.__version__.startswith(("4.", "5."))
+    demo = build_ui(**theme) if legacy else build_ui()
+    demo.queue(default_concurrency_limit=1).launch(**({} if legacy else theme))

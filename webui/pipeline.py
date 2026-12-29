@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 
 import cv2
@@ -31,6 +32,44 @@ def imread_safe(path, flags=cv2.IMREAD_COLOR):
     return img
 
 
+def extract_template_frame(video_path):
+    """Return a full-resolution BGR frame at 10 s, or midway through a short clip."""
+    cap = None
+    first = None
+    try:
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            return None
+
+        # Keep a fallback for streams that cannot seek or report a wrong duration.
+        ok, first = cap.read()
+        if not ok or first is None:
+            return None
+
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        if np.isfinite(fps) and fps > 0 and np.isfinite(count) and count > 0:
+            target = round(10 * fps)
+            if target >= count:
+                target = int(count // 2)
+            if target == 0:
+                return first
+            seek = (cv2.CAP_PROP_POS_FRAMES, target)
+        else:
+            seek = (cv2.CAP_PROP_POS_MSEC, 10000)
+
+        if cap.set(*seek):
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                return frame
+        return first
+    except cv2.error:
+        return first
+    finally:
+        if cap is not None:
+            cap.release()
+
+
 def _cleanup_old_outputs(base_dir="outputs", prefix="webui_", keep=_MAX_WEBUI_OUTPUTS):
     """Remove oldest webui output directories beyond *keep* count."""
     if not os.path.isdir(base_dir):
@@ -59,12 +98,13 @@ def _ensure_dependencies():
 def prepare_court(template_path, manual_corners=None):
     """Detect (or apply manual) court corners and return results + preview.
 
+    Accepts an uploaded image path or a decoded BGR template.
+
     Returns:
         dict with keys: corners, roi_corners, mid_height, preview_bgr.
         On failure corners/roi_corners/mid_height are None.
     """
-    _ensure_dependencies()
-    template_color = imread_safe(template_path)
+    template_color = template_path if isinstance(template_path, np.ndarray) else imread_safe(template_path)
     if template_color is None:
         raise FileNotFoundError(f"Cannot read template image: {template_path}")
 
@@ -174,12 +214,13 @@ def _scale_corners_to_video(corners, template_path, video_path):
     return [(int(x * sx), int(y * sy)) for x, y in corners]
 
 
-def run_analysis(video_path, template_path, corners, options, progress_cb=None):
+def run_analysis(video_path, template_path, corners, options, progress_cb=None, template_frame=None):
     """Run the full analysis pipeline headlessly.
 
     Args:
         video_path: Path to the input video file.
-        template_path: Path to the court template image.
+        template_path: Uploaded court template path, or None for a video frame.
+        template_frame: Original BGR frame when no template was uploaded.
         corners: List of 4 (x, y) court corner tuples (template resolution).
         options: dict of analysis options (mirrors CLI flags).
         progress_cb: Optional callable(frame_count, total_frames).
@@ -190,7 +231,10 @@ def run_analysis(video_path, template_path, corners, options, progress_cb=None):
     _ensure_dependencies()
     _cleanup_old_outputs()
 
-    corners = _scale_corners_to_video(corners, template_path, video_path)
+    if template_path is not None:
+        corners = _scale_corners_to_video(corners, template_path, video_path)
+    elif template_frame is None:
+        raise ValueError("Missing court template frame.")
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -205,8 +249,16 @@ def run_analysis(video_path, template_path, corners, options, progress_cb=None):
 
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     video_name = os.path.splitext(os.path.basename(video_path))[0]
-    output_dir = os.path.join("outputs", f"webui_{video_name}_{timestamp}")
-    os.makedirs(output_dir, exist_ok=True)
+    if template_path is None:
+        # The analysis engine needs a file. Keep it with this run's outputs only.
+        os.makedirs("outputs", exist_ok=True)
+        output_dir = os.path.relpath(tempfile.mkdtemp(prefix=f"webui_{timestamp}_", dir="outputs"))
+        template_path = os.path.join(output_dir, "court_template.png")
+        if not cv2.imwrite(template_path, template_frame):
+            raise RuntimeError("Cannot save the court template frame.")
+    else:
+        output_dir = os.path.join("outputs", f"webui_{video_name}_{timestamp}")
+        os.makedirs(output_dir, exist_ok=True)
 
     with open(os.path.join(output_dir, "court_annotations.txt"), "w") as f:
         f.write(f"corners={corners}\n")

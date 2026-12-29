@@ -174,8 +174,8 @@ python -m webui.app
 
 Open the URL printed in the terminal (default `http://127.0.0.1:7860`) and:
 
-1. Upload a match video and a court template image.
-2. Click "Detect Court" to auto-detect court boundaries. To correct, click 4 corners on the image then click "Apply Manual Corners".
+1. Upload a match video and click "Detect Court". The WebUI uses the frame at 10 seconds, or the middle frame for clips up to 10 seconds long. If seeking fails, it uses the first frame.
+2. If the court lines are hard to see, upload a clear image from the same camera angle. An uploaded image takes priority. Click "Detect Court" again after changing either input. To correct the corners, click top left, top right, bottom right and bottom left in order, then click "Apply Manual Corners".
 3. Adjust analysis settings (pose model, language, visualization options, etc.).
 4. Click "Run Analysis" and wait for the progress bar. Results include the annotated video, heatmaps/scatter plots, and detection data.
 
