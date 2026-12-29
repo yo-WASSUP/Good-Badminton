@@ -172,7 +172,11 @@ def _dedupe_lines(lines, orientation, max_count):
         duplicate = False
         for existing in selected:
             if orientation == "horizontal":
-                same_band = abs(line["mid"][1] - existing["mid"][1]) < 18
+                # The far baseline and doubles service line can be close in
+                # perspective. Keep similar-length lines distinct while still
+                # grouping shorter fragments of an already selected line.
+                band = 12 if line["length"] > existing["length"] * 0.90 else 18
+                same_band = abs(line["mid"][1] - existing["mid"][1]) < band
                 same_angle = abs(line["angle"] - existing["angle"]) < 8
             else:
                 same_band = abs(line["mid"][0] - existing["mid"][0]) < 22
@@ -321,9 +325,9 @@ def _score_court_quad(corners, image_shape, lines, line_mask, horizontal_lines, 
     top_y = (top_left[1] + top_right[1]) / 2.0
     bottom_y = (bottom_left[1] + bottom_right[1]) / 2.0
     width_ratio = top_width / bottom_width
-    if not (width * 0.42 <= center[0] <= width * 0.76 and height * 0.58 <= center[1] <= height * 0.86):
+    if not (width * 0.42 <= center[0] <= width * 0.76 and center[1] <= height * 0.86):
         return None
-    if top_y < height * 0.30 or bottom_y < height * 0.74:
+    if bottom_y < height * 0.74:
         return None
     if not (0.45 <= width_ratio <= 0.86):
         return None
@@ -341,6 +345,21 @@ def _score_court_quad(corners, image_shape, lines, line_mask, horizontal_lines, 
     left_dx = bottom_left[0] - top_left[0]
     right_dx = bottom_right[0] - top_right[0]
     if left_dx > width * 0.16 or right_dx < -width * 0.16:
+        return None
+
+    # A tightly framed court can extend much higher than a broadcast view.
+    # Check both the service-line pattern and the full projected court so
+    # that a large outline or a few horizontal stripes alone cannot qualify.
+    high_court = top_y < height * 0.30 or center[1] < height * 0.58
+    pattern_value = _badminton_horizontal_pattern_score(corners, horizontal_lines, image_shape)
+    if high_court and pattern_value < 0.65:
+        return None
+
+    reference_value = 0.0
+    reference_details = {}
+    if court_reference is not None:
+        reference_value, reference_details = court_reference.score_line_support(corners, line_support, image_shape)
+    if high_court and reference_value < 0.75:
         return None
 
     top_line, bottom_line, left_line, right_line = lines
@@ -383,12 +402,6 @@ def _score_court_quad(corners, image_shape, lines, line_mask, horizontal_lines, 
     clean_side_support_score = min(1.0, clean_side_support_value / 0.75) * 42
 
     alignment_value = _badminton_line_alignment_score(corners, line_mask)
-    pattern_value = _badminton_horizontal_pattern_score(corners, horizontal_lines, image_shape)
-    reference_value = 0.0
-    reference_details = {}
-    if court_reference is not None:
-        reference_value, reference_details = court_reference.score_line_support(corners, line_support, image_shape)
-
     alignment_score = alignment_value * 10
     pattern_score = pattern_value * 110
     reference_score = reference_value * 18
@@ -497,6 +510,9 @@ def auto_detect_court_corners(image):
     )
     if final_scored is not None:
         final_score, final_details = final_scored
+    else:
+        # A promoted line must pass the same checks as the original candidate.
+        corners_float = best["corners"]
 
     debug["score"] = final_score
     debug["details"] = final_details
